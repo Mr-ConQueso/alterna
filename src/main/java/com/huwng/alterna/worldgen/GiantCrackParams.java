@@ -1,5 +1,8 @@
 package com.huwng.alterna.worldgen;
 
+import com.google.common.cache.CacheBuilder;
+import com.google.common.cache.CacheLoader;
+import com.google.common.cache.LoadingCache;
 import com.huwng.alterna.block.ModBlocks;
 import com.huwng.alterna.block.PurpleSugarCaneBlock;
 import com.huwng.alterna.block.StarLilyBlock;
@@ -27,6 +30,7 @@ import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Full parameters for one giant crack ("rift"), plus the carving logic
@@ -389,46 +393,38 @@ public class GiantCrackParams {
         this.maxChunkZ = maxCZ;
     }
 
-    /**
-     * Deterministically builds the crack (if any) that belongs to cell
-     * (cellX, cellZ). Always produces exactly one crack per cell - there's
-     * no "empty cell" case, mirroring a random_spread structure placement
-     * with 100% weight. Purely a function of (seed, cellX, cellZ): calling
-     * this twice with the same three values always returns an equivalent
-     * crack, from any thread, at any time, regardless of what has or
-     * hasn't generated yet.
-     */
-    private static final int CRACK_CACHE_CAPACITY = 128;
-    private static final java.util.Map<Long, GiantCrackParams> CRACK_CACHE =
-            java.util.Collections.synchronizedMap(
-                    new java.util.LinkedHashMap<Long, GiantCrackParams>(CRACK_CACHE_CAPACITY, 0.75f, true) {
-                        @Override
-                        protected boolean removeEldestEntry(java.util.Map.Entry<Long, GiantCrackParams> eldest) {
-                            return size() > CRACK_CACHE_CAPACITY;
-                        }
-                    });
-
-    static GiantCrackParams forCell(long seed, int cellX, int cellZ) {
-        long key = mixCellSeed(seed, cellX, cellZ);
-        GiantCrackParams cached = CRACK_CACHE.get(key);
-        if (cached != null) {
-            return cached;
+    private record Cell(long seed, int x, int z) {
+        RandomSource random() {
+            return RandomSource.create(mixCellSeed(seed, x, z));
         }
-        GiantCrackParams built = buildCell(seed, cellX, cellZ);
-        CRACK_CACHE.put(key, built);
-        return built;
     }
 
-    private static GiantCrackParams buildCell(long seed, int cellX, int cellZ) {
-        RandomSource random = RandomSource.create(mixCellSeed(seed, cellX, cellZ));
-        if (random.nextDouble() > CRACK_SPAWN_CHANCE) {
-            return null;
-        }
+    // One build per key, including empty cells. Keep the coordinates in the key because
+    // different (world, cell) pairs can have the same mixed seed but different origins.
+    private static final LoadingCache<Cell, Optional<GiantCrackParams>> CRACK_CACHE = CacheBuilder.newBuilder()
+            .maximumSize(128)
+            .build(CacheLoader.from((Cell cell) -> Optional.ofNullable(buildCell(cell))));
 
-        int originChunkX = cellX * CELL_SIZE_CHUNKS + random.nextInt(CELL_SIZE_CHUNKS);
-        int originChunkZ = cellZ * CELL_SIZE_CHUNKS + random.nextInt(CELL_SIZE_CHUNKS);
-        ChunkPos originChunk = new ChunkPos(originChunkX, originChunkZ);
-        BlockPos origin = new BlockPos(originChunk.getMiddleBlockX(), ORIGIN_Y, originChunk.getMiddleBlockZ());
+    static GiantCrackParams forCell(long seed, int cellX, int cellZ) {
+        return CRACK_CACHE.getUnchecked(new Cell(seed, cellX, cellZ)).orElse(null);
+    }
+
+    // The full generator continues with this exact RNG after drawing the two offsets.
+    private static BlockPos rollOrigin(RandomSource random, int cellX, int cellZ) {
+        if (random.nextDouble() > CRACK_SPAWN_CHANCE) return null;
+        int x = cellX * CELL_SIZE_CHUNKS + random.nextInt(CELL_SIZE_CHUNKS);
+        int z = cellZ * CELL_SIZE_CHUNKS + random.nextInt(CELL_SIZE_CHUNKS);
+        return new BlockPos(x * 16 + 8, ORIGIN_Y, z * 16 + 8);
+    }
+
+    static BlockPos originForCell(long seed, int cellX, int cellZ) {
+        return rollOrigin(new Cell(seed, cellX, cellZ).random(), cellX, cellZ);
+    }
+
+    private static GiantCrackParams buildCell(Cell cell) {
+        RandomSource random = cell.random();
+        BlockPos origin = rollOrigin(random, cell.x, cell.z);
+        if (origin == null) return null;
 
         int depth = FIXED_DEPTH;
         double halfLength = MIN_HALF_LENGTH + random.nextDouble() * (MAX_HALF_LENGTH - MIN_HALF_LENGTH);
@@ -456,7 +452,10 @@ public class GiantCrackParams {
         if (!(level instanceof net.minecraft.server.level.ServerLevel serverLevel)) {
             return null;
         }
-        long seed = serverLevel.getSeed();
+        return findNearestCrack(serverLevel.getSeed(), playerPos, cellSearchRadius);
+    }
+
+    static BlockPos findNearestCrack(long seed, BlockPos playerPos, int cellSearchRadius) {
         int playerChunkX = playerPos.getX() >> 4;
         int playerChunkZ = playerPos.getZ() >> 4;
         int centerCellX = Math.floorDiv(playerChunkX, CELL_SIZE_CHUNKS);
@@ -467,9 +466,8 @@ public class GiantCrackParams {
 
         for (int cx = centerCellX - cellSearchRadius; cx <= centerCellX + cellSearchRadius; cx++) {
             for (int cz = centerCellZ - cellSearchRadius; cz <= centerCellZ + cellSearchRadius; cz++) {
-                GiantCrackParams params = forCell(seed, cx, cz);
-                if (params == null) continue;
-                BlockPos origin = params.main.origin;
+                BlockPos origin = originForCell(seed, cx, cz);
+                if (origin == null) continue;
                 double dx = origin.getX() - playerPos.getX();
                 double dz = origin.getZ() - playerPos.getZ();
                 double distSq = dx * dx + dz * dz;
@@ -2471,20 +2469,23 @@ public class GiantCrackParams {
         level.setBlock(topPos, carpetState, 2);
     }
 
-    private static final BlockState[] FOREST_FLOWERS = new BlockState[] {
-        Blocks.DANDELION.defaultBlockState(),
-        Blocks.POPPY.defaultBlockState(),
-        Blocks.BLUE_ORCHID.defaultBlockState(),
-        Blocks.ALLIUM.defaultBlockState(),
-        Blocks.AZURE_BLUET.defaultBlockState(),
-        Blocks.RED_TULIP.defaultBlockState(),
-        Blocks.ORANGE_TULIP.defaultBlockState(),
-        Blocks.WHITE_TULIP.defaultBlockState(),
-        Blocks.PINK_TULIP.defaultBlockState(),
-        Blocks.OXEYE_DAISY.defaultBlockState(),
-        Blocks.CORNFLOWER.defaultBlockState(),
-        Blocks.LILY_OF_THE_VALLEY.defaultBlockState()
-    };
+    // Origin and geometry queries can run without initializing Minecraft's block registry.
+    private static final class Forest {
+        private static final BlockState[] FLOWERS = new BlockState[] {
+            Blocks.DANDELION.defaultBlockState(),
+            Blocks.POPPY.defaultBlockState(),
+            Blocks.BLUE_ORCHID.defaultBlockState(),
+            Blocks.ALLIUM.defaultBlockState(),
+            Blocks.AZURE_BLUET.defaultBlockState(),
+            Blocks.RED_TULIP.defaultBlockState(),
+            Blocks.ORANGE_TULIP.defaultBlockState(),
+            Blocks.WHITE_TULIP.defaultBlockState(),
+            Blocks.PINK_TULIP.defaultBlockState(),
+            Blocks.OXEYE_DAISY.defaultBlockState(),
+            Blocks.CORNFLOWER.defaultBlockState(),
+            Blocks.LILY_OF_THE_VALLEY.defaultBlockState()
+        };
+    }
 
     private static boolean canForestRockReplace(BlockState state) {
         if (state == null || state.isAir()) return true;
@@ -2542,7 +2543,7 @@ public class GiantCrackParams {
                     BlockPos groundPos = flowerPos.below();
                     if (level.getBlockState(flowerPos).isAir() && level.getBlockState(groundPos).isSolid()) {
                         if (random.nextFloat() < 0.65f) {
-                            BlockState flower = FOREST_FLOWERS[random.nextInt(FOREST_FLOWERS.length)];
+                            BlockState flower = Forest.FLOWERS[random.nextInt(Forest.FLOWERS.length)];
                             level.setBlock(flowerPos, flower, 2);
                         }
                     }
