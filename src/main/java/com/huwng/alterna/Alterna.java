@@ -91,6 +91,7 @@ public class Alterna {
 
         // Register the Deferred Register so our fall-distance attachment type gets registered
         AlternaAttachments.ATTACHMENT_TYPES.register(modEventBus);
+        com.huwng.alterna.gametest.RiftGameTests.register(modEventBus);
         // Register the rift mist particle type
         AlternaParticles.PARTICLE_TYPES.register(modEventBus);
 
