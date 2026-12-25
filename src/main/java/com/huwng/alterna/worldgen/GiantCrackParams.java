@@ -595,6 +595,8 @@ public class GiantCrackParams {
         segment.ledges = RiftLedge.buildLedges(random, origin.getY(), depth);
         segment.giantLedges = RiftGiantLedge.buildGiantLedges(random, origin.getY(), depth);
         segment.giantVines = buildGiantVines(random, segment);
+        segment.decorations = new RiftDecorationIndex(origin.getY(), depth, segment.ledges,
+                segment.giantLedges, segment.bridges);
         return segment;
     }
 
@@ -635,7 +637,7 @@ public class GiantCrackParams {
             int side = random.nextBoolean() ? 1 : -1;
             double leanPhase = random.nextDouble() * Math.PI * 2.0;
 
-            LayerShape ls = layerShape(seg, layer);
+            LayerShape ls = seg.layers[layer];
 
             // Solve for the wall's own position at this along-length offset on
             // the chosen side: |localB| = effectiveHalfWidth * sqrt(m^2 -
@@ -837,7 +839,7 @@ public class GiantCrackParams {
      */
     private static double[] solveWallPoint(Segment seg, int y, double sNorm, int side) {
         int layer = clampInt(seg.origin.getY() - y, 0, seg.depth - 1);
-        LayerShape ls = layerShape(seg, layer);
+        LayerShape ls = seg.layers[layer];
 
         double localA = sNorm * ls.halfLength;
         double effectiveHalfWidth = ls.halfWidth * widthPulse(seg, sNorm, ls.t);
@@ -864,7 +866,7 @@ public class GiantCrackParams {
      */
     private static double[] solveWallPointForVine(Segment seg, int y, double sNorm, int side) {
         int layer = clampInt(seg.origin.getY() - y, 0, seg.depth - 1);
-        LayerShape ls = layerShape(seg, layer);
+        LayerShape ls = seg.layers[layer];
 
         double localA = sNorm * ls.halfLength;
         double effectiveHalfWidth = ls.halfWidth * widthPulse(seg, sNorm, ls.t);
@@ -947,7 +949,7 @@ public class GiantCrackParams {
 
             int layer = seg.origin.getY() - lg.yCenter;
             if (layer < 0 || layer >= seg.depth) continue;
-            LayerShape ls = layerShape(seg, layer);
+            LayerShape ls = seg.layers[layer];
 
             // Try center, then slight left/right offsets if center fails
             double[] aOffsets = new double[]{0.0, -lg.sHalfLength * 0.4, lg.sHalfLength * 0.4};
@@ -995,7 +997,7 @@ public class GiantCrackParams {
 
                 int layer = seg.origin.getY() - gl.yTop;
                 if (layer < 0 || layer >= seg.depth) continue;
-                LayerShape ls = layerShape(seg, layer);
+                LayerShape ls = seg.layers[layer];
 
                 // Giant ledges are massive (50-100 blocks long); try 2 houses at offsets
                 double[] aOffsets = new double[]{-gl.sHalfLength * 0.35, gl.sHalfLength * 0.35, 0.0};
@@ -1046,7 +1048,7 @@ public class GiantCrackParams {
 
             int layer = seg.origin.getY() - br.yCenter;
             if (layer < 0 || layer >= seg.depth) continue;
-            LayerShape ls = layerShape(seg, layer);
+            LayerShape ls = seg.layers[layer];
 
             double[] aOffsets = new double[]{0.0, -br.sHalfWidth * 0.4, br.sHalfWidth * 0.4};
             for (double offsetA : aOffsets) {
@@ -1126,7 +1128,7 @@ public class GiantCrackParams {
     private static boolean cavernContains(Segment seg, int x, int y, int z, double[] outLocal) {
         int layer = seg.origin.getY() - y;
         if (layer < 0 || layer >= seg.depth) return false;
-        LayerShape ls = layerShape(seg, layer);
+        LayerShape ls = seg.layers[layer];
         double cosO = Math.cos(seg.orientationAngle), sinO = Math.sin(seg.orientationAngle);
         double dx = x + 0.5 - ls.centerX, dz = z + 0.5 - ls.centerZ;
         double localA = dx * cosO + dz * sinO;
@@ -1429,9 +1431,13 @@ public class GiantCrackParams {
         double sinO = Math.sin(seg.orientationAngle);
 
         for (int i = 0; i < seg.depth; i++) {
-            LayerShape shape = layerShape(seg, i);
+            LayerShape shape = seg.layers[i];
             int y = shape.y;
             if (y <= -340) break;
+            var candidates = seg.decorations.at(y);
+            double midX = chunkMinX + 8 - shape.centerX, midZ = chunkMinZ + 8 - shape.centerZ;
+            if (!candidates.reachesVines(midX * cosO + midZ * sinO, -midX * sinO + midZ * cosO,
+                    shape.halfLength, shape.halfWidth * WIDTH_PULSE_MAX_MULTIPLIER, CHUNK_RADIUS)) continue;
             if (y < level.getMinY() + 4 || y > level.getMaxY() - 4) continue;
 
             double halfLength = shape.halfLength;
@@ -1463,7 +1469,7 @@ public class GiantCrackParams {
     private static void tryPlaceVineAt(WorldGenLevel level, Segment seg, double localA, double localB,
             int x, int y, int z, double halfLength, double effectiveHalfWidth) {
         boolean isOuterEdge = false;
-        for (RiftLedge lg : seg.ledges) {
+        for (RiftLedge lg : seg.decorations.at(y).ledges()) {
             if (RiftLedge.isInsideLedge(lg, localA, localB, x, y, z, halfLength, effectiveHalfWidth, seg.roughnessSeed)
                     && RiftLedge.isOuterEdge(lg, localA, localB, halfLength, effectiveHalfWidth)) {
                 isOuterEdge = true;
@@ -1471,7 +1477,7 @@ public class GiantCrackParams {
             }
         }
         if (!isOuterEdge && y <= -100) {
-            for (RiftGiantLedge gl : seg.giantLedges) {
+            for (RiftGiantLedge gl : seg.decorations.at(y).giants()) {
                 if (RiftGiantLedge.isInsideGiantLedge(gl, localA, localB, x, y, z, halfLength, effectiveHalfWidth, seg.roughnessSeed)
                         && RiftGiantLedge.isOuterEdge(gl, localA, localB, halfLength, effectiveHalfWidth)) {
                     // the Lichen Savanna's rim stays bare rock - no star lily vines
@@ -1574,71 +1580,40 @@ public class GiantCrackParams {
         double cosO = Math.cos(seg.orientationAngle);
         double sinO = Math.sin(seg.orientationAngle);
 
-        int maxLayers = seg.allowBelowBedrock ? seg.depth + 3 : seg.depth;
-        for (int i = 0; i < maxLayers; i++) {
-            LayerShape shape = layerShape(seg, i);
-            int y = shape.y;
-            if (y < level.getMinY() + 4 || y > level.getMaxY() - 4) {
-                break;
+        int minY = level.getMinY() + 4;
+        if (!seg.allowBelowBedrock) minY = Math.max(minY, BEDROCK_BOUNDARY_Y + 21);
+        int first = Math.max(0, seg.origin.getY() - (level.getMaxY() - 4));
+        int end = Math.min(seg.layers.length, seg.origin.getY() - minY + 1);
+        if (first >= end) return;
+
+        double midB = -(chunkMinX + 8) * sinO + (chunkMinZ + 8) * cosO;
+        for (SectionBounds section : seg.sections) {
+            if (section.first >= end) break;
+            if (section.end <= first || midB < section.minAcross || midB > section.maxAcross) continue;
+            int stop = Math.min(section.end, end);
+            for (int i = Math.max(first, section.first); i < stop; i++) {
+                LayerShape shape = seg.layers[i];
+                double across = -(chunkMinX + 8 - shape.centerX) * sinO + (chunkMinZ + 8 - shape.centerZ) * cosO;
+                if (Math.abs(across) > shape.acrossLimit + CHUNK_RADIUS) continue;
+
+                // Preserve the original rounded X/Z cutoff, including its tip behavior.
+                double maxHalfAxis = ((Math.max(shape.halfLength, shape.halfWidth) + shape.expansion)
+                        * WIDTH_PULSE_MAX_MULTIPLIER + shape.blend * MAX_OUTWARD_MARGIN) * EFFECTIVE_MAX_MULTIPLIER;
+                int cx = (int) Math.round(shape.centerX), cz = (int) Math.round(shape.centerZ);
+                if (cx + maxHalfAxis < chunkMinX - 1 || cx - maxHalfAxis > chunkMaxX + 1
+                        || cz + maxHalfAxis < chunkMinZ - 1 || cz - maxHalfAxis > chunkMaxZ + 1) continue;
+                carveLayer(level, seg, shape, cosO, sinO, chunkMinX, chunkMaxX, chunkMinZ, chunkMaxZ);
             }
-
-            double t = shape.t;
-            double layerHalfLength = shape.halfLength;
-            double layerHalfWidth = shape.halfWidth;
-            double layerCenterX = shape.centerX;
-            double layerCenterZ = shape.centerZ;
-
-            // bedrockBlend ramps 0 -> 1 smoothly over SANDSTONE_TRANSITION_HEIGHT
-            // blocks BEFORE the hard boundary is reached, instead of flipping
-            // from "normal terrain" to "sandstone buffer" in a single block.
-            // At and below BEDROCK_BOUNDARY_Y it's always exactly 1.0, so the
-            // bedrock safety wall and full sandstone fill behave exactly as
-            // before there - only the approach into that zone is softened.
-            double bedrockBlend = seg.allowBelowBedrock
-                    ? clamp((BEDROCK_BOUNDARY_Y + SANDSTONE_TRANSITION_HEIGHT - y) / SANDSTONE_TRANSITION_HEIGHT, 0.0,
-                            1.0)
-                    : 0.0;
-            boolean belowBedrock = seg.allowBelowBedrock && y <= BEDROCK_BOUNDARY_Y;
-            double outwardMargin = bedrockBlend * MAX_OUTWARD_MARGIN;
-            double outerExpCheck = 0.0;
-            if (seg.allowBelowBedrock && y <= -350) {
-                double expT = clamp((-350.0 - y) / 150.0, 0.0, 1.0);
-                outerExpCheck = (expT * expT * (3.0 - 2.0 * expT)) * 70.0;
-            }
-
-            double effLayerHalfLength = layerHalfLength + outerExpCheck;
-            double effLayerHalfWidth = layerHalfWidth + outerExpCheck;
-
-            double maxHalfAxis = (Math.max(effLayerHalfLength, effLayerHalfWidth) * WIDTH_PULSE_MAX_MULTIPLIER
-                    + outwardMargin) * EFFECTIVE_MAX_MULTIPLIER;
-            int cx = (int) Math.round(layerCenterX);
-            int cz = (int) Math.round(layerCenterZ);
-            if (cx + maxHalfAxis < chunkMinX - 1 || cx - maxHalfAxis > chunkMaxX + 1
-                    || cz + maxHalfAxis < chunkMinZ - 1 || cz - maxHalfAxis > chunkMaxZ + 1) {
-                continue;
-            }
-
-            carveLayer(level, seg, layerCenterX, y, layerCenterZ, layerHalfLength, layerHalfWidth,
-                    belowBedrock, bedrockBlend, cosO, sinO, t, chunkMinX, chunkMaxX, chunkMinZ, chunkMaxZ);
         }
     }
 
-    private void carveLayer(WorldGenLevel level, Segment seg, double centerX, int y, double centerZ,
-            double halfLength, double halfWidth, boolean belowBedrock, double bedrockBlend,
-            double cosO, double sinO, double t, int chunkMinX, int chunkMaxX, int chunkMinZ,
-            int chunkMaxZ) {
-
-        // Safety guard: side branches (!allowBelowBedrock) must NEVER carve near or
-        // below bedrock boundary
-        if (!seg.allowBelowBedrock && y <= BEDROCK_BOUNDARY_Y + 20) {
-            return;
-        }
-
-        double outerExpansion = 0.0;
-        if (seg.allowBelowBedrock && y <= -350) {
-            double expT = clamp((-350.0 - y) / 150.0, 0.0, 1.0);
-            outerExpansion = (expT * expT * (3.0 - 2.0 * expT)) * 70.0;
-        }
+    private void carveLayer(WorldGenLevel level, Segment seg, LayerShape shape, double cosO, double sinO,
+            int chunkMinX, int chunkMaxX, int chunkMinZ, int chunkMaxZ) {
+        int y = shape.y;
+        double centerX = shape.centerX, centerZ = shape.centerZ, t = shape.t;
+        double halfLength = shape.halfLength, halfWidth = shape.halfWidth;
+        boolean belowBedrock = shape.belowBedrock;
+        double bedrockBlend = shape.blend, outerExpansion = shape.expansion;
 
         double islandExpW = 0.0;
         double islandExpL = 0.0;
@@ -1669,6 +1644,7 @@ public class GiantCrackParams {
 
                 double localA = dx * cosO + dz * sinO;
                 double localB = -dx * sinO + dz * cosO;
+                if (Math.abs(localB) > shape.acrossLimit) continue;
                 double localASq = localA * localA;
                 double localBSq = localB * localB;
 
@@ -1677,11 +1653,14 @@ public class GiantCrackParams {
                 double effectiveHalfWidth = halfWidth * widthMult;
 
                 double angularM = radiusMultiplier(seg, Math.atan2(localB, localA), t, sNorm);
-                double coarse = smoothNoise3D(x, y, z, seg.roughnessSeed, ROUGHNESS_COARSE_SCALE);
-                double fine = smoothNoise3D(x, y, z, seg.roughnessSeed ^ 0x2545F4914F6CDD1DL, ROUGHNESS_FINE_SCALE);
-                double roughness = (coarse * ROUGHNESS_COARSE_AMPLITUDE + fine * ROUGHNESS_FINE_AMPLITUDE)
-                        * (1.0 - bedrockBlend);
-                double m = angularM * (1.0 + roughness);
+                double m = angularM;
+                if (!belowBedrock) {
+                    double coarse = smoothNoise3D(x, y, z, seg.roughnessSeed, ROUGHNESS_COARSE_SCALE);
+                    double fine = smoothNoise3D(x, y, z, seg.roughnessSeed ^ 0x2545F4914F6CDD1DL, ROUGHNESS_FINE_SCALE);
+                    double roughness = (coarse * ROUGHNESS_COARSE_AMPLITUDE + fine * ROUGHNESS_FINE_AMPLITUDE)
+                            * (1.0 - bedrockBlend);
+                    m *= 1.0 + roughness;
+                }
                 double mSq = m * m;
 
                 double outerHalfWidth = effectiveHalfWidth + outerExpansion;
@@ -2074,7 +2053,7 @@ public class GiantCrackParams {
     }
 
     private static boolean placeLedgeBlock(WorldGenLevel level, BlockPos blockPos, Segment seg, double localA, double localB, int x, int y, int z, double halfLength, double effectiveHalfWidth) {
-        for (RiftLedge lg : seg.ledges) {
+        for (RiftLedge lg : seg.decorations.at(y).ledges()) {
             if (RiftLedge.isInsideLedge(lg, localA, localB, x, y, z, halfLength, effectiveHalfWidth, seg.roughnessSeed)) {
                 boolean isTopSurface = !RiftLedge.isInsideLedge(lg, localA, localB, x, y + 1, z, halfLength, effectiveHalfWidth, seg.roughnessSeed);
                 boolean isBottomSurface = !RiftLedge.isInsideLedge(lg, localA, localB, x, y - 1, z, halfLength, effectiveHalfWidth, seg.roughnessSeed);
@@ -2087,7 +2066,7 @@ public class GiantCrackParams {
         }
 
         if (y <= -100) {
-            for (RiftGiantLedge gl : seg.giantLedges) {
+            for (RiftGiantLedge gl : seg.decorations.at(y).giants()) {
                 if (RiftGiantLedge.isInsideGiantLedge(gl, localA, localB, x, y, z, halfLength, effectiveHalfWidth, seg.roughnessSeed)) {
                     if (gl.variant == RiftLedge.Variant.HOLLOW && RiftGiantLedge.isInsideHollowBasin(gl, localA, localB, x, y, z, halfLength, effectiveHalfWidth)) {
                         if (RiftGiantLedge.isHollowFloor(gl, localA, localB, x, y, z, halfLength, effectiveHalfWidth)) {
@@ -2176,7 +2155,7 @@ public class GiantCrackParams {
     }
 
     private static boolean placeBridgeBlock(WorldGenLevel level, BlockPos blockPos, Segment seg, double localA, double localB, int x, int y, int z, double halfLength, double effectiveHalfWidth) {
-        for (RiftBridge br : seg.bridges) {
+        for (RiftBridge br : seg.decorations.at(y).bridges()) {
             if (RiftBridge.isInsideBridge(br, localA, localB, x, y, z, halfLength, effectiveHalfWidth, seg.roughnessSeed)) {
                 if (br.variant == RiftLedge.Variant.HOLLOW && RiftBridge.isInsideHollowBasin(br, localA, localB, x, y, z, halfLength, effectiveHalfWidth)) {
                     if (RiftBridge.isHollowPartitionWall(br, localA, localB, x, y, z, halfLength, effectiveHalfWidth)) {
@@ -2841,18 +2820,62 @@ public class GiantCrackParams {
         final double centerZ;
         final double halfLength;
         final double halfWidth;
+        final double blend;
+        final double expansion;
+        final double acrossLimit;
+        final boolean belowBedrock;
 
-        LayerShape(int y, double t, double centerX, double centerZ, double halfLength, double halfWidth) {
+        LayerShape(boolean deep, int y, double t, double centerX, double centerZ, double halfLength, double halfWidth) {
             this.y = y;
             this.t = t;
             this.centerX = centerX;
             this.centerZ = centerZ;
             this.halfLength = halfLength;
             this.halfWidth = halfWidth;
+            blend = deep ? clamp((BEDROCK_BOUNDARY_Y + SANDSTONE_TRANSITION_HEIGHT - y)
+                    / SANDSTONE_TRANSITION_HEIGHT, 0.0, 1.0) : 0.0;
+            belowBedrock = deep && y <= BEDROCK_BOUNDARY_Y;
+            double flare = deep ? clamp((BOTTOM_FILL_WATER_TOP_Y - y) / 150.0, 0.0, 1.0) : 0.0;
+            expansion = flare * flare * (3.0 - 2.0 * flare) * MAX_EXPANSION_MARGIN;
+            acrossLimit = transverseLimit(halfWidth, expansion, belowBedrock);
         }
     }
 
-    private static LayerShape layerShape(Segment seg, int layer) {
+    // The local axes are orthonormal. Every block center is within 7.5 * sqrt(2)
+    // of the chunk center along either axis. Round up to tolerate FP error.
+    private static final double CHUNK_RADIUS = 11.0;
+    private static final double RIM_MULTIPLIER = Math.sqrt(Math.max(EDGE_BAND_OUTER,
+            Math.max(RIM_WATER_CHECK_OUTER, LAVA_RIM_CHECK_OUTER)));
+
+    static double transverseLimit(double halfWidth, double expansion, boolean belowBedrock) {
+        double width = halfWidth * WIDTH_PULSE_MAX_MULTIPLIER + expansion;
+        // Outside the ellipse only the rim or the containment shell can write.
+        return 1.0 + (belowBedrock
+                ? width * HARMONIC_MAX_MULTIPLIER + BEDROCK_WALL_OFFSET + BEDROCK_WALL_THICKNESS
+                : width * EFFECTIVE_MAX_MULTIPLIER * RIM_MULTIPLIER);
+    }
+
+    private record SectionBounds(int first, int end, double minAcross, double maxAcross) {}
+
+    private static SectionBounds[] sectionBounds(Segment seg) {
+        double cos = Math.cos(seg.orientationAngle), sin = Math.sin(seg.orientationAngle);
+        var bounds = new ArrayList<SectionBounds>();
+        for (int first = 0; first < seg.layers.length;) {
+            int end = Math.min(seg.layers.length, first + (seg.layers[first].y & 15) + 1);
+            double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
+            for (int i = first; i < end; i++) {
+                LayerShape layer = seg.layers[i];
+                double across = -layer.centerX * sin + layer.centerZ * cos;
+                min = Math.min(min, across - layer.acrossLimit - CHUNK_RADIUS);
+                max = Math.max(max, across + layer.acrossLimit + CHUNK_RADIUS);
+            }
+            bounds.add(new SectionBounds(first, end, min, max));
+            first = end;
+        }
+        return bounds.toArray(SectionBounds[]::new);
+    }
+
+    private static LayerShape computeLayer(Segment seg, int layer) {
         int y = seg.origin.getY() - layer;
         double t = seg.depth <= 1 ? 1.0 : clamp((double) layer / (double) (seg.depth - 1), 0.0, 1.0);
         double tt = terraceStep(t, seg.terraceCount, TERRACE_RISER_FRACTION);
@@ -2886,7 +2909,7 @@ public class GiantCrackParams {
         double centerX = seg.origin.getX() + interpPath(seg.pathOffsetX, t) + wobbleX;
         double centerZ = seg.origin.getZ() + interpPath(seg.pathOffsetZ, t) + wobbleZ;
 
-        return new LayerShape(y, t, centerX, centerZ, halfLength, halfWidth);
+        return new LayerShape(seg.allowBelowBedrock, y, t, centerX, centerZ, halfLength, halfWidth);
     }
 
     private static double interpPath(double[] keyframes, double t) {
@@ -3636,6 +3659,9 @@ public class GiantCrackParams {
         // Canopra tree anchor positions on the submerged island.
         final java.util.concurrent.CopyOnWriteArrayList<BlockPos> canopraAnchors = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+        final LayerShape[] layers;
+        final SectionBounds[] sections;
+        RiftDecorationIndex decorations;
         final int minChunkX, maxChunkX, minChunkZ, maxChunkZ;
 
         Segment(BlockPos origin, int depth, double halfLength, double halfWidth, double narrowFraction,
@@ -3671,6 +3697,11 @@ public class GiantCrackParams {
             this.bottomFillLavaEndY = bottomFillLavaEndY;
             this.bottomFillMagmaEndY = bottomFillMagmaEndY;
             this.bottomFillObsidian2EndY = bottomFillObsidian2EndY;
+
+            // Layer jitter uses a separate seed. Sampling once does not advance the segment RNG.
+            layers = new LayerShape[depth + (allowBelowBedrock ? 3 : 0)];
+            for (int i = 0; i < layers.length; i++) layers[i] = computeLayer(this, i);
+            sections = sectionBounds(this);
 
             double maxHalfLength = halfLength + (allowBelowBedrock ? MAX_EXPANSION_MARGIN : 0.0);
             double outwardMargin = allowBelowBedrock ? MAX_OUTWARD_MARGIN : 0.0;
