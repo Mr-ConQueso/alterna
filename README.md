@@ -1,6 +1,9 @@
 <img width="1730" height="909" alt="thumbnail" src="https://github.com/user-attachments/assets/9da366d3-c5b8-4c42-b477-e6286d1ab3a9" />
 
-⚠️ Warning: This mod changes world generation. Please back up your world before installing or updating it !
+⚠️ Back up your world before installing or updating Alterna.
+
+New worlds using the built-in presets have a 64-section Overworld from Y −704 to 319. Existing Alterna saves using the original Overworld type keep their previous height. See the [rift generation benchmarks and compatibility notes](docs/rift-generation-benchmarks.md).
+
 About:
 Alterna: Echoes Below is a mod that adds a giant crack to the world, filled with new biomes, creatures, and an ancient civilization to explore
 
