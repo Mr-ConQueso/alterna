@@ -2,13 +2,9 @@ package com.huwng.alterna.worldgen;
 
 import com.huwng.alterna.block.EnokiMushroomWallBlock;
 import com.huwng.alterna.block.ModBlocks;
-import com.huwng.alterna.vine.VineConnection;
-import com.huwng.alterna.vine.VineSavedData;
-import com.huwng.alterna.vine.network.VineSyncConnectionsPayload;
 import com.mojang.serialization.Codec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
@@ -17,7 +13,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 public class RootshroomTreeFeature extends Feature<NoneFeatureConfiguration> {
 
@@ -240,7 +235,6 @@ public class RootshroomTreeFeature extends Feature<NoneFeatureConfiguration> {
 
         // 4. Natural Vine Zipline Generation (Height Y = 10 to 30 on trunk)
         if (level.getLevel() != null) {
-            ServerLevel serverLevel = level.getLevel();
             int vineCount = 1 + random.nextInt(2); // 1 or 2 zipline vines per tree
 
             for (int v = 0; v < vineCount; v++) {
@@ -263,13 +257,10 @@ public class RootshroomTreeFeature extends Feature<NoneFeatureConfiguration> {
                         int checkZ = (int) Math.round(startPos.getZ() + dirZ * dist);
                         BlockPos checkPos = new BlockPos(checkX, checkY, checkZ);
 
-                        try {
-                            BlockState st = level.getBlockState(checkPos);
-                            if (st.isSolid() || st.is(ModBlocks.ROOTSHROOM_STEM.get()) || st.is(ModBlocks.ROOTSHROOM_LEAVES.get())) {
-                                targetPos = checkPos;
-                                break;
-                            }
-                        } catch (Exception ignored) {
+                        if (!level.hasChunk(checkX >> 4, checkZ >> 4)) break;
+                        if (GeneratedVines.supports(level.getBlockState(checkPos))) {
+                            targetPos = checkPos;
+                            break;
                         }
                     }
 
@@ -277,14 +268,7 @@ public class RootshroomTreeFeature extends Feature<NoneFeatureConfiguration> {
                 }
 
                 if (targetPos != null) {
-                    try {
-                        VineSavedData data = VineSavedData.get(serverLevel);
-                        VineConnection conn = new VineConnection(startPos, targetPos);
-                        if (data.addConnection(conn)) {
-                            PacketDistributor.sendToPlayersInDimension(serverLevel, VineSyncConnectionsPayload.fromConnections(data.getConnections()));
-                        }
-                    } catch (Exception ignored) {
-                    }
+                    GeneratedVines.propose(level, startPos, targetPos);
                 }
             }
         }

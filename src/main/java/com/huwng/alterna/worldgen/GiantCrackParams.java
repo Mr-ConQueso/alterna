@@ -3,6 +3,7 @@ package com.huwng.alterna.worldgen;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
 import com.google.common.cache.LoadingCache;
+import com.huwng.alterna.AlternaAttachments;
 import com.huwng.alterna.block.ModBlocks;
 import com.huwng.alterna.block.PurpleSugarCaneBlock;
 import com.huwng.alterna.block.StarLilyBlock;
@@ -1173,15 +1174,22 @@ public class GiantCrackParams {
         }
     }
 
+    private static void deferKapok(WorldGenLevel level, Segment seg, BlockPos anchor) {
+        // The global geometry cache can be evicted between passes or shared by two same-seed worlds.
+        // Both passes run on the owning chunk, and anchor is directly below the carved block.
+        level.getChunk(anchor).getData(AlternaAttachments.KAPOK_ANCHORS)
+                .computeIfAbsent(seg.roughnessSeed, ignored -> new ArrayList<>()).add(anchor);
+    }
+
     private static void placeKapokTrees(WorldGenLevel level, Segment seg, ChunkPos chunkPos) {
-        int chunkMinX = chunkPos.getMinBlockX();
-        int chunkMaxX = chunkPos.getMaxBlockX();
-        int chunkMinZ = chunkPos.getMinBlockZ();
-        int chunkMaxZ = chunkPos.getMaxBlockZ();
-        for (BlockPos anchor : seg.kapokAnchors) {
-            if (anchor.getX() >= chunkMinX && anchor.getX() <= chunkMaxX
-                    && anchor.getZ() >= chunkMinZ && anchor.getZ() <= chunkMaxZ
-                    && level.getBlockState(anchor).isAir()) {
+        var chunk = level.getChunk(chunkPos.x(), chunkPos.z());
+        var bySegment = chunk.getExistingDataOrNull(AlternaAttachments.KAPOK_ANCHORS);
+        if (bySegment == null) return;
+        var anchors = bySegment.remove(seg.roughnessSeed);
+        if (anchors == null) return;
+        if (bySegment.isEmpty()) chunk.removeData(AlternaAttachments.KAPOK_ANCHORS);
+        for (BlockPos anchor : anchors) {
+            if (level.getBlockState(anchor).isAir()) {
                 RandomSource random = RandomSource.create(
                         (long) anchor.getX() * 3129871L ^ (long) anchor.getY() * 116391L ^ (long) anchor.getZ() * 91811L ^ seg.roughnessSeed);
                 KapokTreeFeature.generateKapokTreeDirect(level, anchor, random, 7 + random.nextInt(5));
@@ -2316,7 +2324,7 @@ public class GiantCrackParams {
                                 long treeHash = (long) x * 3129871L ^ (long) y * 116391L ^ (long) z * 91811L ^ seg.roughnessSeed;
                                 if ((Math.abs(treeHash) % 100) < 65) {
                                     // Defer to post-carve step to avoid cross-chunk truncation
-                                    seg.kapokAnchors.add(treeAnchor);
+                                    deferKapok(level, seg, treeAnchor);
                                 }
                             }
                         }
@@ -2689,7 +2697,7 @@ public class GiantCrackParams {
                                     long treeHash = currentAInt * 3129871L ^ currentDistInt * 116391L ^ seg.roughnessSeed;
                                     if ((Math.abs(treeHash) % 100) < 55) {
                                         // Defer to post-carve to avoid cross-chunk truncation
-                                        seg.kapokAnchors.add(treeAnchor);
+                                        deferKapok(level, seg, treeAnchor);
                                     }
                                 }
                             }
@@ -3438,8 +3446,6 @@ public class GiantCrackParams {
         RiftLedge[] ledges = new RiftLedge[0];
         RiftGiantLedge[] giantLedges = new RiftGiantLedge[0];
         GiantVine[] giantVines = new GiantVine[0];
-        // Kapok tree anchor positions collected during carve, placed post-carve.
-        final java.util.concurrent.CopyOnWriteArrayList<BlockPos> kapokAnchors = new java.util.concurrent.CopyOnWriteArrayList<>();
 
         final LayerShape[] layers;
         final SectionBounds[] sections;
