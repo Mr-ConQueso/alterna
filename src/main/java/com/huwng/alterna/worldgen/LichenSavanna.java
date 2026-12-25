@@ -418,11 +418,16 @@ public final class LichenSavanna {
         }
         if (!any) return;
         int qMinX = QuartPos.fromBlock(chunkPos.getMinBlockX()), qMinZ = QuartPos.fromBlock(chunkPos.getMinBlockZ());
-        chunk.fillBiomesFromNoise((qx, qy, qz, sampler) -> {
-            Holder<Biome> current = chunk.getNoiseBiome(qx, qy, qz);
-            int by = QuartPos.toBlock(qy);
-            if (by >= yMin && by <= yMax && cols[(qx - qMinX) * 4 + (qz - qMinZ)]) return biome;
-            return current;
-        }, null);
+        var height = chunk.getHeightAccessorForGeneration();
+        int first = Math.max(height.getMinSectionY(), Math.floorDiv(yMin, 16));
+        int last = Math.min(height.getMaxSectionY(), Math.floorDiv(yMax, 16));
+        for (int sectionY = first; sectionY <= last; sectionY++) {
+            var section = chunk.getSection(chunk.getSectionIndexFromSectionY(sectionY));
+            section.fillBiomesFromNoise((qx, qy, qz, sampler) -> {
+                int by = QuartPos.toBlock(qy);
+                if (by >= yMin && by <= yMax && cols[(qx - qMinX) * 4 + (qz - qMinZ)]) return biome;
+                return section.getNoiseBiome(qx & 3, qy & 3, qz & 3);
+            }, null, qMinX, QuartPos.fromSection(sectionY), qMinZ);
+        }
     }
 }

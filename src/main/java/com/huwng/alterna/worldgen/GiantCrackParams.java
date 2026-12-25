@@ -228,6 +228,8 @@ public class GiantCrackParams {
     private static final double ROUGHNESS_MAX_BOOST = 1.0 + ROUGHNESS_COARSE_AMPLITUDE + ROUGHNESS_FINE_AMPLITUDE;
     // Combined worst-case multiplier used for reach/bounding-box math -
     // angular harmonic clamp stacked with the max roughness boost.
+    private static final double MIN_INTERIOR_RADIUS = HARMONIC_MIN_MULTIPLIER
+            * (1.0 - ROUGHNESS_COARSE_AMPLITUDE - ROUGHNESS_FINE_AMPLITUDE) - 1e-9;
     private static final double EFFECTIVE_MAX_MULTIPLIER = HARMONIC_MAX_MULTIPLIER * ROUGHNESS_MAX_BOOST;
 
     // ---- Crumbled / eroded edge band (above the void boundary only) ----
@@ -1192,7 +1194,7 @@ public class GiantCrackParams {
         if (islandRadial > 0.65) return false;
 
         // 2. Must not be inside an underwater ravine fissure
-        if (isRavineHorizontalPath(x, z, seg.roughnessSeed)) {
+        if (RiftSeabed.ravineWidth(x, z, seg.roughnessSeed) >= 0) {
             return false;
         }
 
@@ -1209,7 +1211,7 @@ public class GiantCrackParams {
         if (outcropNoise > 0.35) return false;
 
         // 5. Must not be inside a rock pillar
-        if (isInsideRockPillar(x, -475, z, -480.0, seg.roughnessSeed)) return false;
+        if (RiftSeabed.blocksTree(x, z, seg.roughnessSeed)) return false;
 
         return true;
     }
@@ -1586,6 +1588,7 @@ public class GiantCrackParams {
         int end = Math.min(seg.layers.length, seg.origin.getY() - minY + 1);
         if (first >= end) return;
 
+        RiftSeabed[] seabed = seg.allowBelowBedrock ? new RiftSeabed[256] : null;
         double midB = -(chunkMinX + 8) * sinO + (chunkMinZ + 8) * cosO;
         for (SectionBounds section : seg.sections) {
             if (section.first >= end) break;
@@ -1602,12 +1605,12 @@ public class GiantCrackParams {
                 int cx = (int) Math.round(shape.centerX), cz = (int) Math.round(shape.centerZ);
                 if (cx + maxHalfAxis < chunkMinX - 1 || cx - maxHalfAxis > chunkMaxX + 1
                         || cz + maxHalfAxis < chunkMinZ - 1 || cz - maxHalfAxis > chunkMaxZ + 1) continue;
-                carveLayer(level, seg, shape, cosO, sinO, chunkMinX, chunkMaxX, chunkMinZ, chunkMaxZ);
+                carveLayer(level, seg, shape, seabed, cosO, sinO, chunkMinX, chunkMaxX, chunkMinZ, chunkMaxZ);
             }
         }
     }
 
-    private void carveLayer(WorldGenLevel level, Segment seg, LayerShape shape, double cosO, double sinO,
+    private void carveLayer(WorldGenLevel level, Segment seg, LayerShape shape, RiftSeabed[] seabed, double cosO, double sinO,
             int chunkMinX, int chunkMaxX, int chunkMinZ, int chunkMaxZ) {
         int y = shape.y;
         double centerX = shape.centerX, centerZ = shape.centerZ, t = shape.t;
@@ -1615,6 +1618,7 @@ public class GiantCrackParams {
         boolean belowBedrock = shape.belowBedrock;
         double bedrockBlend = shape.blend, outerExpansion = shape.expansion;
 
+        boolean needsIsland = seg.allowBelowBedrock && y <= RiftSeabed.HIGHEST_SOLID_Y && y > seg.bottomFillObsidian2EndY;
         double islandExpW = 0.0;
         double islandExpL = 0.0;
         if (seg.allowBelowBedrock && y <= -420) {
@@ -1652,26 +1656,25 @@ public class GiantCrackParams {
                 double widthMult = widthPulse(seg, sNorm, t);
                 double effectiveHalfWidth = halfWidth * widthMult;
 
-                double angularM = radiusMultiplier(seg, Math.atan2(localB, localA), t, sNorm);
-                double m = angularM;
-                if (!belowBedrock) {
-                    double coarse = smoothNoise3D(x, y, z, seg.roughnessSeed, ROUGHNESS_COARSE_SCALE);
-                    double fine = smoothNoise3D(x, y, z, seg.roughnessSeed ^ 0x2545F4914F6CDD1DL, ROUGHNESS_FINE_SCALE);
-                    double roughness = (coarse * ROUGHNESS_COARSE_AMPLITUDE + fine * ROUGHNESS_FINE_AMPLITUDE)
-                            * (1.0 - bedrockBlend);
-                    m *= 1.0 + roughness;
-                }
-                double mSq = m * m;
-
                 double outerHalfWidth = effectiveHalfWidth + outerExpansion;
                 double outerHalfLength = halfLength + outerExpansion;
-                double islandHalfWidth = effectiveHalfWidth + islandExpW;
-                double islandHalfLength = halfLength + islandExpL;
-
                 double coreDistOuter = localASq / (outerHalfLength * outerHalfLength)
                         + localBSq / (outerHalfWidth * outerHalfWidth);
-                double coreDistIsland = localASq / (islandHalfLength * islandHalfLength)
-                        + localBSq / (islandHalfWidth * islandHalfWidth);
+
+                // Safely inside even at the smallest harmonic and roughness multipliers.
+                // The seabed alone also needs the exact radius for its height calculation.
+                double m = MIN_INTERIOR_RADIUS;
+                if (coreDistOuter >= MIN_INTERIOR_RADIUS * MIN_INTERIOR_RADIUS || needsIsland) {
+                    m = radiusMultiplier(seg, Math.atan2(localB, localA), t, sNorm);
+                    if (!belowBedrock) {
+                        double coarse = smoothNoise3D(x, y, z, seg.roughnessSeed, ROUGHNESS_COARSE_SCALE);
+                        double fine = smoothNoise3D(x, y, z, seg.roughnessSeed ^ 0x2545F4914F6CDD1DL, ROUGHNESS_FINE_SCALE);
+                        double roughness = (coarse * ROUGHNESS_COARSE_AMPLITUDE + fine * ROUGHNESS_FINE_AMPLITUDE)
+                                * (1.0 - bedrockBlend);
+                        m *= 1.0 + roughness;
+                    }
+                }
+                double mSq = m * m;
 
                 BlockPos blockPos = new BlockPos(x, y, z);
 
@@ -1687,106 +1690,28 @@ public class GiantCrackParams {
                         continue;
                     }
 
-                    // 1B. TRENCH STONE BOTTOM TERRAIN (Immediately above Obsidian Cap: y > bottomFillObsidian2EndY)
-                    if (seg.allowBelowBedrock && y <= -350) {
-                        int baseObsidianY = seg.bottomFillObsidian2EndY;
-                        double islandRadial = Math.sqrt(coreDistIsland) / Math.max(0.01, m);
-
-                        // 1. Central Plateau Surface calculation (Y ~ -480)
-                        double hillCoarse = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0x151A0D1L, 28.0) * 10.0;
-                        double duneFine = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0x151A0D2L, 9.0) * 3.5;
-
-                        double outcropNoise = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0x07C120L, 14.0);
-                        double outcropHeight = 0.0;
-                        boolean isOutcrop = false;
-                        boolean inRavine = isRavineHorizontalPath(x, z, seg.roughnessSeed);
-                        if (!inRavine && outcropNoise > 0.28) {
-                            double outInt = clamp((outcropNoise - 0.28) / 0.35, 0.0, 1.0);
-                            outcropHeight = outInt * (3.5 + (smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0x07C121L, 5.0) + 1.0) * 2.5);
-                            isOutcrop = true;
-                        }
-
-                        double cliffSectorNoise = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0xC11FF01L, 38.0);
-                        double cliffDrop = 0.0;
-                        boolean isCliff = false;
-                        if (cliffSectorNoise > 0.16) {
-                            double cInt = clamp((cliffSectorNoise - 0.16) / 0.35, 0.0, 1.0);
-                            cliffDrop = Math.pow(islandRadial, 5.0) * 100.0 * cInt;
-                            if (islandRadial > 0.65 && cInt > 0.3) {
-                                isCliff = true;
+                    if (seg.allowBelowBedrock && y <= BOTTOM_FILL_WATER_TOP_Y) {
+                        BlockState fill = Blocks.WATER.defaultBlockState();
+                        if (y <= RiftSeabed.HIGHEST_SOLID_Y) {
+                            int index = (x & 15) * 16 + (z & 15);
+                            RiftSeabed column = seabed[index];
+                            if (column == null) {
+                                column = new RiftSeabed(x, z, seg.roughnessSeed, seg.bottomFillObsidian2EndY);
+                                seabed[index] = column;
                             }
+                            double islandHalfWidth = effectiveHalfWidth + islandExpW;
+                            double islandHalfLength = halfLength + islandExpL;
+                            double coreDistIsland = localASq / (islandHalfLength * islandHalfLength)
+                                    + localBSq / (islandHalfWidth * islandHalfWidth);
+                            double radial = Math.sqrt(coreDistIsland) / Math.max(0.01, m);
+                            fill = switch (column.material(y, radial, coreDistIsland <= mSq)) {
+                                case WATER -> fill;
+                                case STONE -> ModBlocks.TRENCH_STONE.get().defaultBlockState();
+                                case SAND -> ModBlocks.TRENCH_SAND.get().defaultBlockState();
+                            };
                         }
-
-                        double islandDome = (islandRadial * islandRadial) * 14.0 + cliffDrop;
-                        double plateauSurfaceY = -480.0 + hillCoarse + duneFine + outcropHeight - islandDome;
-
-                        // 2. Rolling seabed terrain on top of the obsidian layer across the whole bottom
-                        double seabedSwell = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0x3344AAL, 36.0) * 14.0;
-                        double seabedHills = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0x5566BBL, 18.0) * 8.0;
-                        double seabedDunes = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0x7788CCL, 8.0) * 3.0;
-                        double seabedSurfaceY = baseObsidianY + 18.0 + seabedSwell + seabedHills + seabedDunes;
-
-                        double terrainSurfaceY;
-                        if (coreDistIsland <= mSq) {
-                            double blendToSeabed = clamp((islandRadial - 0.60) / 0.35, 0.0, 1.0);
-                            double smoothBlend = blendToSeabed * blendToSeabed * (3.0 - 2.0 * blendToSeabed);
-                            terrainSurfaceY = lerp(plateauSurfaceY, seabedSurfaceY, smoothBlend);
-                        } else {
-                            terrainSurfaceY = seabedSurfaceY;
-                        }
-                        terrainSurfaceY = Math.max(baseObsidianY + 2.0, terrainSurfaceY);
-
-                        // A. Underwater Ravine (cuts into trench stone terrain down to obsidian)
-                        if (isInsideUnderwaterRavine(x, y, z, terrainSurfaceY, seg.roughnessSeed)) {
-                            level.setBlock(blockPos, Blocks.WATER.defaultBlockState(), 2);
-                            continue;
-                        }
-
-                        // B. Rocky Sea Arch
-                        int archState = checkRockyArch(x, y, z, terrainSurfaceY, seg.roughnessSeed);
-                        if (archState == -1) { // Hollow passage under arch
-                            level.setBlock(blockPos, Blocks.WATER.defaultBlockState(), 2);
-                            continue;
-                        } else if (archState == 1) { // Solid arch stone
-                            level.setBlock(blockPos, ModBlocks.TRENCH_STONE.get().defaultBlockState(), 2);
-                            continue;
-                        }
-
-                        // C. Rock Pillar (Monolithic column)
-                        if (isInsideRockPillar(x, y, z, terrainSurfaceY, seg.roughnessSeed)) {
-                            level.setBlock(blockPos, ModBlocks.TRENCH_STONE.get().defaultBlockState(), 2);
-                            continue;
-                        }
-
-                        // D. Terrain Floor & Sand Layers
-                        if (y <= terrainSurfaceY) {
-                            double sandNoise = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0x5A4D5L, 6.0);
-                            int sandThickness = sandNoise > 0.1 ? 3 : 2;
-
-                            if (!isOutcrop && !isCliff && y >= terrainSurfaceY - sandThickness + 0.001) {
-                                level.setBlock(blockPos, ModBlocks.TRENCH_SAND.get().defaultBlockState(), 2);
-                            } else {
-                                level.setBlock(blockPos, ModBlocks.TRENCH_STONE.get().defaultBlockState(), 2);
-                            }
-
-                            // Canopra Sunken Grove anchor collection on surface of central plateau
-                            if (y == (int) Math.floor(terrainSurfaceY)) {
-                                double groveNoise = smoothNoise3D(x, 0, z, seg.roughnessSeed ^ 0xCA90FE1L, 50.0);
-                                if (groveNoise > 0.18 && !isOutcrop && !isCliff && islandRadial < 0.85) {
-                                    int cCellX = (int) Math.floor(x / 28.0);
-                                    int cCellZ = (int) Math.floor(z / 28.0);
-                                    long treeHash = (long) cCellX * 987123654L + (long) cCellZ * 741258963L + (seg.roughnessSeed ^ 0xCA7701L);
-                                    int treeOffsetX = 4 + (int) (((hashNoise(cCellX, 0, cCellZ, treeHash) + 1.0) * 0.5) * 20.0);
-                                    int treeOffsetZ = 4 + (int) (((hashNoise(cCellX, 1, cCellZ, treeHash) + 1.0) * 0.5) * 20.0);
-
-                                    if (x == cCellX * 28 + treeOffsetX && z == cCellZ * 28 + treeOffsetZ) {
-                                        BlockPos treeAnchor = new BlockPos(x, y + 1, z);
-                                        seg.canopraAnchors.add(treeAnchor);
-                                    }
-                                }
-                            }
-                            continue;
-                        }
+                        level.setBlock(blockPos, fill, 2);
+                        continue;
                     }
 
                     // 1C. BRIDGES & LEDGES (Upper Canyon Y > -340)
@@ -1820,15 +1745,16 @@ public class GiantCrackParams {
                 double mSandstoneSq = (m + marginSandstone) * (m + marginSandstone);
                 double mBedrockSq = (m + marginBedrock) * (m + marginBedrock);
 
-                if (!belowBedrock && coreDistOuter <= mSq * RIM_WATER_CHECK_OUTER
-                        && isWaterNearby(level, x, y, z)) {
+                boolean waterRim = !belowBedrock && coreDistOuter <= mSq * RIM_WATER_CHECK_OUTER;
+                boolean lavaRim = !belowBedrock && coreDistOuter <= mSq * LAVA_RIM_CHECK_OUTER;
+                RimFluid rim = waterRim || lavaRim ? rimFluid(level, x, y, z, waterRim, lavaRim) : RimFluid.NONE;
+                if (rim == RimFluid.WATER) {
                     double rimEdgeT = clamp((coreDistOuter - mSq) / (mSq * (RIM_WATER_CHECK_OUTER - 1.0)), 0.0, 1.0);
                     placeBoulderRim(level, x, y, z, seg.roughnessSeed, rimEdgeT);
                     continue;
                 }
 
-                if (!belowBedrock && coreDistOuter <= mSq * LAVA_RIM_CHECK_OUTER
-                        && isLavaNearby(level, x, y, z)) {
+                if (rim == RimFluid.LAVA) {
                     double lavaEdgeT = clamp((coreDistOuter - mSq) / (mSq * (LAVA_RIM_CHECK_OUTER - 1.0)), 0.0, 1.0);
                     placeLavaRim(level, x, y, z, seg.roughnessSeed, lavaEdgeT);
                     continue;
@@ -1873,9 +1799,19 @@ public class GiantCrackParams {
                 }
 
                 if (coreDistOuter <= mSandstoneSq) {
+                    // The basin fill always vetoes wall caves from the waterline down.
+                    if (y <= BOTTOM_FILL_WATER_TOP_Y) {
+                        level.setBlock(blockPos, pickWallRock(x, y, z, seg.roughnessSeed ^ 0xC0FFEE77B0B0B0B0L), 2);
+                        continue;
+                    }
                     // ---- SURROUNDING WALL CAVE SYSTEM (Below Y = -63) ----
                     double distFromInner = Math.max(0.0, Math.sqrt(coreDistOuter) - m);
                     double wallDistNorm = distFromInner / Math.max(0.001, marginSandstone); // 0.0 inner wall -> 1.0 sandstone boundary
+
+                    if (wallDistNorm > 0.78) {
+                        level.setBlock(blockPos, pickWallRock(x, y, z, seg.roughnessSeed ^ 0xC0FFEE77B0B0B0B0L), 2);
+                        continue;
+                    }
 
                     // 1. Domain warping to bend and curve 3D cave tunnels organically
                     double warpX = smoothNoise3D(x, y, z, seg.roughnessSeed ^ 0x91E2A3L, 24.0) * 14.0;
@@ -1915,9 +1851,7 @@ public class GiantCrackParams {
                     // 5. STRICT BEDROCK SAFETY GUARD:
                     // Fade cave carving to 0 before wallDistNorm reaches 0.78, guaranteeing at least
                     // ~4 blocks of solid sandstone wall buffer before the Bedrock safety wall begins!
-                    if (wallDistNorm > 0.78) {
-                        isWallCave = false;
-                    } else if (wallDistNorm > 0.62) {
+                    if (isWallCave && wallDistNorm > 0.62) {
                         double fade = (0.78 - wallDistNorm) / 0.16; // 1.0 -> 0.0
                         double roll = (smoothNoise3D(x, y, z, seg.roughnessSeed ^ 0x5A9E6666L, 4.0) + 1.0) * 0.5;
                         if (roll > fade) {
@@ -1925,20 +1859,11 @@ public class GiantCrackParams {
                         }
                     }
 
-                    // Keep bottom fill floor stack solid
-                    if (seg.allowBelowBedrock && bottomFillBlock(seg, y) != null) {
-                        isWallCave = false;
-                    }
-
                     if (isWallCave) {
-                        if (y <= BOTTOM_FILL_WATER_TOP_Y) {
-                            level.setBlock(blockPos, Blocks.WATER.defaultBlockState(), 2);
-                        } else {
-                            BlockState existing = level.getBlockState(blockPos);
-                            if (isCarveReplaceable(existing)) {
-                                level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 2);
-                                cleanUpFloatingFoliageAbove(level, blockPos);
-                            }
+                        BlockState existing = level.getBlockState(blockPos);
+                        if (isCarveReplaceable(existing)) {
+                            level.setBlock(blockPos, Blocks.AIR.defaultBlockState(), 2);
+                            cleanUpFloatingFoliageAbove(level, blockPos);
                         }
                     } else {
                         level.setBlock(blockPos, pickWallRock(x, y, z, seg.roughnessSeed ^ 0xC0FFEE77B0B0B0B0L), 2);
@@ -2974,7 +2899,7 @@ public class GiantCrackParams {
      * Deterministic 3D value hash, mapped to [-1, 1]. Used only as the raw lattice
      * sample for smoothNoise3D().
      */
-    private static double hashNoise(int x, int y, int z, long seed) {
+    static double hashNoise(int x, int y, int z, long seed) {
         long h = seed;
         h = h * 0x9E3779B97F4A7C15L + x;
         h = h * 0xBF58476D1CE4E5B9L + y;
@@ -2990,7 +2915,7 @@ public class GiantCrackParams {
         return t * t * (3 - 2 * t);
     }
 
-    private static double lerp(double a, double b, double t) {
+    static double lerp(double a, double b, double t) {
         return a + (b - a) * t;
     }
 
@@ -3024,144 +2949,21 @@ public class GiantCrackParams {
         return lerp(lerp(x00, x10, sy), lerp(x01, x11, sy), sz);
     }
 
-    private static boolean isRavineHorizontalPath(int x, int z, long seed) {
-        double rWarpX = smoothNoise3D(x, 0, z, seed ^ 0x9A8B7C11L, 42.0) * 16.0;
-        double rWarpZ = smoothNoise3D(x, 0, z, seed ^ 0x6E5D4C22L, 42.0) * 16.0;
-        double ravNoise = Math.abs(smoothNoise3D(x + rWarpX, 0, z + rWarpZ, seed ^ 0x3B2A1933L, 48.0));
-        double ravMask = smoothNoise3D(x, 0, z, seed ^ 0xFAEB0144L, 85.0);
-        return ravMask > 0.02 && ravNoise < 0.085;
-    }
+    private enum RimFluid { NONE, WATER, LAVA }
+    private static final int[][] RIM_OFFSETS = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
-    /**
-     * Checks if a point is inside an Underwater Ravine cutting into the submerged island.
-     * Ravines are deep winding fissures 60 to 120 blocks deep filled with open water.
-     */
-    private static boolean isInsideUnderwaterRavine(int x, int y, int z, double islandSurfaceY, long seed) {
-        double rWarpX = smoothNoise3D(x, 0, z, seed ^ 0x9A8B7C11L, 42.0) * 16.0;
-        double rWarpZ = smoothNoise3D(x, 0, z, seed ^ 0x6E5D4C22L, 42.0) * 16.0;
-        double ravNoise = Math.abs(smoothNoise3D(x + rWarpX, 0, z + rWarpZ, seed ^ 0x3B2A1933L, 48.0));
-        double ravMask = smoothNoise3D(x, 0, z, seed ^ 0xFAEB0144L, 85.0);
-
-        if (ravMask > 0.02 && ravNoise < 0.085) {
-            double ravWidthNorm = ravNoise / 0.085; // 0.0 (center) -> 1.0 (edge)
-            double depthFactor = (smoothNoise3D(x, 0, z, seed ^ 0x77E12A55L, 30.0) + 1.0) * 0.5;
-            double ravDepth = 60.0 + depthFactor * 60.0; // 60.0 .. 120.0 blocks
-            double wallRoughness = smoothNoise3D(x, y, z, seed ^ 0x88F23B66L, 3.5) * 0.12;
-            double shapeFactor = Math.max(0.0, 1.0 - (ravWidthNorm + wallRoughness) * (ravWidthNorm + wallRoughness));
-            double ravineFloorY = islandSurfaceY - ravDepth * shapeFactor;
-            return y > ravineFloorY;
-        }
-        return false;
-    }
-
-    /**
-     * Checks if a point is inside a solitary or clustered Rock Pillar on the submerged island.
-     * Pillars rise 15 to 45 blocks tall from the seabed.
-     */
-    private static boolean isInsideRockPillar(int x, int y, int z, double islandSurfaceY, long seed) {
-        if (isRavineHorizontalPath(x, z, seed)) return false;
-
-        int cellX = (int) Math.floor(x / 32.0);
-        int cellZ = (int) Math.floor(z / 32.0);
-
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                int cx = cellX + dx;
-                int cz = cellZ + dz;
-                long cellSeed = seed ^ ((long) cx * 341873128712L + (long) cz * 132897987541L + 0xA8B9C0L);
-                double hasPillar = (hashNoise(cx, 0, cz, cellSeed) + 1.0) * 0.5;
-                if (hasPillar < 0.58) continue; // ~42% of cells have a pillar
-
-                double px = cx * 32.0 + 6.0 + ((hashNoise(cx, 1, cz, cellSeed) + 1.0) * 0.5) * 20.0;
-                double pz = cz * 32.0 + 6.0 + ((hashNoise(cx, 2, cz, cellSeed) + 1.0) * 0.5) * 20.0;
-                double pRadius = 2.5 + ((hashNoise(cx, 3, cz, cellSeed) + 1.0) * 0.5) * 3.5; // 2.5 .. 6.0 radius
-                double pHeight = 15.0 + ((hashNoise(cx, 4, cz, cellSeed) + 1.0) * 0.5) * 30.0; // 15 .. 45 height
-
-                double distSq = (x - px) * (x - px) + (z - pz) * (z - pz);
-                double topY = islandSurfaceY + pHeight;
-                if (y <= topY && y >= islandSurfaceY - 12.0) {
-                    double heightFrac = Math.max(0.0, (y - islandSurfaceY) / Math.max(1.0, pHeight));
-                    double currentR = pRadius * (1.0 - heightFrac * 0.35); // upward taper
-                    double roughness = smoothNoise3D(x, y, z, cellSeed ^ 0x55AA11L, 3.0) * 0.7;
-                    double effR = currentR + roughness;
-                    if (distSq <= effR * effR) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Checks if a point is inside a natural Rocky Sea Arch spanning the seabed.
-     * Returns: 1 if inside solid arch stone, -1 if inside hollow arch opening, 0 if outside
-     */
-    private static int checkRockyArch(int x, int y, int z, double islandSurfaceY, long seed) {
-        if (isRavineHorizontalPath(x, z, seed)) return 0;
-
-        int cellX = (int) Math.floor(x / 48.0);
-        int cellZ = (int) Math.floor(z / 48.0);
-
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                int cx = cellX + dx;
-                int cz = cellZ + dz;
-                long cellSeed = seed ^ ((long) cx * 98712365412L + (long) cz * 74125896325L + 0xFE11C2L);
-                double hasArch = (hashNoise(cx, 0, cz, cellSeed) + 1.0) * 0.5;
-                if (hasArch < 0.65) continue; // ~35% of cells have an arch
-
-                double ax = cx * 48.0 + 10.0 + ((hashNoise(cx, 1, cz, cellSeed) + 1.0) * 0.5) * 28.0;
-                double az = cz * 48.0 + 10.0 + ((hashNoise(cx, 2, cz, cellSeed) + 1.0) * 0.5) * 28.0;
-                double angle = ((hashNoise(cx, 3, cz, cellSeed) + 1.0) * 0.5) * Math.PI;
-                double spanLen = 14.0 + ((hashNoise(cx, 4, cz, cellSeed) + 1.0) * 0.5) * 12.0; // 14 .. 26 blocks
-                double archH = 10.0 + ((hashNoise(cx, 5, cz, cellSeed) + 1.0) * 0.5) * 8.0;   // 10 .. 18 blocks
-                double thick = 3.2 + ((hashNoise(cx, 6, cz, cellSeed) + 1.0) * 0.5) * 1.8;   // 3.2 .. 5.0 thickness
-                double width = 5.0 + ((hashNoise(cx, 7, cz, cellSeed) + 1.0) * 0.5) * 4.0;   // 5.0 .. 9.0 width
-
-                double cosA = Math.cos(angle);
-                double sinA = Math.sin(angle);
-                double dX = x - ax;
-                double dZ = z - az;
-                double u = dX * cosA + dZ * sinA;     // along arch span
-                double v = -dX * sinA + dZ * cosA;    // perpendicular to arch
-
-                double halfSpan = spanLen * 0.5;
-                double halfW = width * 0.5;
-                if (Math.abs(u) <= halfSpan && Math.abs(v) <= halfW) {
-                    double uNorm = u / halfSpan;
-                    double archPeak = archH * (1.0 - uNorm * uNorm);
-                    double yTop = islandSurfaceY + archPeak;
-                    double yBottom = yTop - thick;
-                    double rough = smoothNoise3D(x, y, z, cellSeed ^ 0x334455L, 2.5) * 0.6;
-
-                    if (y <= yTop + rough && y >= yBottom - rough) {
-                        return 1; // Solid Arch Stone
-                    } else if (y < yBottom - rough && y >= islandSurfaceY) {
-                        return -1; // Hollow Arch Tunnel Opening
-                    }
-                }
-            }
-        }
-        return 0;
-    }
-
-    /**
-     * True if water (river/ocean) is at or one block above this position, or in any
-     * of the 4 horizontal neighbors.
-     */
-    private static boolean isWaterNearby(WorldGenLevel level, int x, int y, int z) {
-        MutableBlockPos mpos = new MutableBlockPos();
-        int[][] offsets = { { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-        for (int[] off : offsets) {
+    // Water wins even when the first matching neighbor is lava.
+    private static RimFluid rimFluid(WorldGenLevel level, int x, int y, int z, boolean water, boolean lava) {
+        MutableBlockPos pos = new MutableBlockPos();
+        boolean foundLava = false;
+        for (int[] offset : RIM_OFFSETS) {
             for (int dy = 0; dy <= 1; dy++) {
-                mpos.set(x + off[0], y + dy, z + off[1]);
-                if (level.getFluidState(mpos).is(FluidTags.WATER)) {
-                    return true;
-                }
+                var fluid = level.getFluidState(pos.set(x + offset[0], y + dy, z + offset[1]));
+                if (water && fluid.is(FluidTags.WATER)) return RimFluid.WATER;
+                if (lava && fluid.is(FluidTags.LAVA)) foundLava = true;
             }
         }
-        return false;
+        return foundLava ? RimFluid.LAVA : RimFluid.NONE;
     }
 
     /**
@@ -3219,24 +3021,6 @@ public class GiantCrackParams {
                 level.setBlock(mpos, pickBoulderBlock(n), 2);
             }
         }
-    }
-
-    /**
-     * True if lava is at or one block above this position, or in any of the 4
-     * horizontal neighbors.
-     */
-    private static boolean isLavaNearby(WorldGenLevel level, int x, int y, int z) {
-        MutableBlockPos mpos = new MutableBlockPos();
-        int[][] offsets = { { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-        for (int[] off : offsets) {
-            for (int dy = 0; dy <= 1; dy++) {
-                mpos.set(x + off[0], y + dy, z + off[1]);
-                if (level.getFluidState(mpos).is(FluidTags.LAVA)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /** Picks a heat-appropriate rim block from coherent noise. */
@@ -3656,8 +3440,6 @@ public class GiantCrackParams {
         GiantVine[] giantVines = new GiantVine[0];
         // Kapok tree anchor positions collected during carve, placed post-carve.
         final java.util.concurrent.CopyOnWriteArrayList<BlockPos> kapokAnchors = new java.util.concurrent.CopyOnWriteArrayList<>();
-        // Canopra tree anchor positions on the submerged island.
-        final java.util.concurrent.CopyOnWriteArrayList<BlockPos> canopraAnchors = new java.util.concurrent.CopyOnWriteArrayList<>();
 
         final LayerShape[] layers;
         final SectionBounds[] sections;
