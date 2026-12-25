@@ -1,0 +1,28 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.142'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = '21.1.268'
+    runs {
+        gameTestServer {
+            type = "gameTestServer"
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'minecraft'
+            systemProperty 'benchmark.mouth', project.hasProperty('mouth').toString()
+            jvmArgument '-Xmx3700m'
+            jvmArgument '-XX:ActiveProcessorCount=6'
+            logLevel = org.slf4j.event.Level.INFO
+        }
+    }
+    mods {
+        riftbench { sourceSet(sourceSets.main) }
+    }
+}
+
+dependencies {
+    compileOnly files('bcc.jar')
+    if (project.hasProperty('cubic')) runtimeOnly files('bcc.jar')
+}
