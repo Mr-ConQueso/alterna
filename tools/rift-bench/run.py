@@ -19,16 +19,19 @@ def replace(path, before, after):
     path.write_text(source.replace(before, after))
 
 
-def prepare(dest, rev, legacy):
+def prepare(dest, rev, legacy, serial, ledges):
     files = ['gradle', 'gradle.properties', 'gradlew', 'settings.gradle', 'build.gradle', 'src/main']
     archive = subprocess.check_output(['git', 'archive', '--format=tar', rev, '--', *files], cwd=ROOT)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(dest, filter='data')
     build = dest / 'build.gradle'
     replace(build, 'Level.DEBUG', 'Level.INFO')
+    workers = '\n            jvmArgument "-Dmax.bg.threads=1"' if serial else ''
+    if ledges:
+        workers += '\n            jvmArgument "-Drift.ledges=true"'
     replace(build, 'type = "gameTestServer"', '''type = "gameTestServer"
             jvmArgument "-Xmx3700m"
-            jvmArgument "-XX:ActiveProcessorCount=6"''')
+            jvmArgument "-XX:ActiveProcessorCount=6"''' + workers)
     java = dest / 'src/main/java/com/huwng/alterna'
     worldgen = java / 'worldgen'
     shutil.copy(HERE / 'RiftBenchmark.java', worldgen)
@@ -63,9 +66,19 @@ def main():
     parser.add_argument('revision')
     parser.add_argument('dest', type=Path)
     parser.add_argument('--legacy', action='store_true')
+    parser.add_argument('--serial', action='store_true', help='Limit the Minecraft background pool to one worker for parity checks')
+    parser.add_argument('--ledges', action='store_true', help='Sample Lichen Savanna and Rootshroom Forest only')
+    parser.add_argument('--verify-saves', nargs=2, type=Path, metavar=('BASELINE', 'COMPACT'),
+                        help='Only decode persisted settings from two completed trial directories')
     args = parser.parse_args()
     args.dest.mkdir(parents=True, exist_ok=False)
-    prepare(args.dest, args.revision, args.legacy)
+    prepare(args.dest, args.revision, args.legacy, args.serial, args.ledges)
+    if args.verify_saves:
+        run = args.dest / 'run'
+        run.mkdir(exist_ok=True)
+        for folder, name in zip(args.verify_saves, ['legacy', 'compact']):
+            settings = folder / 'run/gametestserver/gametestworld/data/minecraft/world_gen_settings.dat'
+            shutil.copy(settings, run / (name + '.dat'))
     log = args.dest / 'trial.log'
     with log.open('w') as stream:
         subprocess.run(['bash', './gradlew', '--offline', '--max-workers=3', 'runGameTestServer'],
@@ -74,7 +87,7 @@ def main():
     if 'RIFT BENCHMARK COMPLETE' not in lines:
         raise RuntimeError(f'Missing benchmark in {log}')
     for line in lines:
-        if line.startswith(('TIME ', 'SEARCH ', 'ENV ')):
+        if line.startswith(('TIME ', 'SEARCH ', 'ENV ', 'SAVE ')):
             print(line)
 
 
